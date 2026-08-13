@@ -702,6 +702,41 @@ def test0(model, gallery_file, query_file, path_rst, roc_save_dir=None, test_nam
 
 
 # Train dataset
+def Dataset():
+
+    src_dataset_1 = DataLoader(
+        MyDataset(txt='./Data//train_MSBLUE .txt', transforms=None, train=True, imside=128,
+                  outchannels=1), batch_size=batch_size, num_workers=2, shuffle=True)
+    src_dataset_2 = DataLoader(
+        MyDataset(txt='./Data//train_MSNIR .txt', transforms=None, train=True, imside=128,
+                  outchannels=1), batch_size=batch_size, num_workers=2, shuffle=True)
+
+    src_dataset_3 = DataLoader(
+        MyDataset(txt='./Data//train_WHT.txt', transforms=None, train=True,
+                  imside=128,
+                  outchannels=1), batch_size=batch_size, num_workers=2, shuffle=True)
+
+    src_dataset_4 = DataLoader(
+        MyDataset(txt='./Data//train_700.txt', transforms=None, train=True,
+                  imside=128,
+                  outchannels=1), batch_size=batch_size, num_workers=2, shuffle=True)
+    src_dataset_5 = DataLoader(
+        MyDataset(txt='./Data//Tongji_print_train.txt', transforms=None, train=True,
+                  imside=128,
+                  outchannels=1), batch_size=batch_size, num_workers=2, shuffle=True)
+
+    src_dataset_6 = DataLoader(
+        MyDataset(txt='./Data//Tongji_vein_train.txt', transforms=None, train=True,
+                  imside=128,
+                  outchannels=1), batch_size=batch_size, num_workers=2, shuffle=True)
+    dataloaders = []
+    dataloaders.append(src_dataset_1)
+    dataloaders.append(src_dataset_2)
+    dataloaders.append(src_dataset_3)
+    dataloaders.append(src_dataset_4)
+    dataloaders.append(src_dataset_5)
+    dataloaders.append(src_dataset_6)
+    return dataloaders
 def Dataset2():
 
     from models.dataset import MyDataset2
@@ -2069,8 +2104,8 @@ if __name__ == "__main__":
                 # train_set_file = './data/train_IITD.txt'
                 # test_set_file = './data/test_IITD.txt'
 
-                trainset = MyDataset1(txt=gallery_file, transforms=None, train=True)
-                testset = MyDataset1(txt=query_file, transforms=None, train=False)
+                trainset = MyDataset(txt=gallery_file, transforms=None, train=True)
+                testset = MyDataset(txt=query_file, transforms=None, train=False)
 
                 batch_size = 512  # 128
 
@@ -2278,7 +2313,7 @@ if __name__ == "__main__":
 
                     with open(log_file_paths[idx], 'a') as log_file:
                         log_file.write(f"{com} {train_loss1} {train_accuracy1}\n")
-                # server_model, models, mmdoels = communication(args, server_model, models, client_weights)
+
 
                 if com < 97:
                     n = 0
@@ -2292,8 +2327,12 @@ if __name__ == "__main__":
                     models = [model1s[0], model2s[0], model1s[1], model2s[1], model1s[2], model2s[2]]
                 else:
                     n = 0
+
+                    bestm_this_round = 0
+                    bestacc_this_round = 0
+                    m_search_results = {}
+
                     for m in np.arange(0, 1.1, 0.1):
-                        # for m in np.arange(0, 1.1, 0.1):
                         print('当前m', m)
 
                         mmdoels1 = [models[0], models[2], models[4]]
@@ -2308,29 +2347,52 @@ if __name__ == "__main__":
                         avgacc = 0
                         avgeer = 0
 
-                        # 组1: 0, 2, 4
-                        for source_id in [0, 2, 4]:
-                            print(names[source_id], '->', names[source_id])
-                            path_rst = args.path_rst + names[source_id] + '2' + names[source_id] + '_best/'
-                            testhjn(modelshjn[source_id], train_set_files[source_id], test_set_files[source_id],
-                                    path_rst)
 
-                        # 组2: 1, 3, 5
-                        for source_id in [1, 3, 5]:
-                            print(names[source_id], '->', names[source_id])
-                            path_rst = args.path_rst + names[source_id] + '2' + names[source_id] + '_best/'
-                            testhjn(modelshjn[source_id], train_set_files[source_id], test_set_files[source_id],
-                                    path_rst)
+                        for model_id in [0, 2, 4]:
+                            for target_id in [0, 2, 4]:
+                                print(names[model_id], '->', names[target_id])
+                                path_rst = args.path_rst + names[model_id] + '2' + names[target_id] + '_best/'
+                                testhjn(modelshjn[model_id], train_set_files[target_id], train_set_files[target_id],
+                                        path_rst)
 
-                        if avgacc / 18 > bestavgacc:
-                            bestavgacc = avgacc / 18
-                            bestm = m
 
-                    print('最佳m', m)
+                        for model_id in [1, 3, 5]:
+                            for target_id in [1, 3, 5]:
+                                print(names[model_id], '->', names[target_id])
+                                path_rst = args.path_rst + names[model_id] + '2' + names[target_id] + '_best/'
+                                testhjn(modelshjn[model_id], train_set_files[target_id], train_set_files[target_id],
+                                        path_rst)
+
+
+                        current_acc = avgacc / 18
+                        m_search_results[m] = current_acc
+
+
+                        if current_acc > bestacc_this_round:
+                            bestacc_this_round = current_acc
+                            bestm_this_round = m
+
+
+                    print('\n' + '=' * 60)
+                    print(f'第 {com + 1} 轮 (后3轮) m值搜索结果汇总:')
+                    print('=' * 60)
+                    print(f'{"m值":<10}{"平均Acc":<15}{"状态":<10}')
+                    print('-' * 35)
+                    for m_val in sorted(m_search_results.keys()):
+                        acc = m_search_results[m_val]
+                        marker = '  ← 最优' if m_val == bestm_this_round else ''
+                        print(f'{m_val:<10.1f}{acc:<15.4f}{marker}')
+                    print('=' * 60)
+                    print(f'本轮最佳m = {bestm_this_round}, 准确率 = {bestacc_this_round:.4f}%')
+                    print('=' * 60 + '\n')
+
+                    print('本轮最佳m', bestm_this_round, '准确率', bestacc_this_round)
+
+
                     model1s = [models[0], models[2], models[4]]
                     model2s = [models[1], models[3], models[5]]
                     n = 0
-                    m = bestm
+                    m = bestm_this_round
                     _, _, _ = communication3(n, m, 'DPFed-Palm', server_model, model1s, client_weights)
 
                     _, _, _ = communication3(n, m, 'DPFed-Palm', server_model, model2s,
