@@ -19,21 +19,15 @@ class NormSingleROI(object):
 
     def __call__(self, tensor):
 
-        # if not T.functional._is_tensor_image(tensor):
-        #     raise TypeError('tensor is not a torch image.')
-
         c, h, w = tensor.size()
 
         if c != 1:
             raise TypeError('only support graysclae image.')
 
-        # print(tensor.size)
-
         tensor = tensor.view(c, h * w)
         idx = tensor > 0
         t = tensor[idx]
 
-        # print(t)
         m = t.mean()
         s = t.std()
         t = t.sub_(m).div_(s + 1e-6)
@@ -73,8 +67,8 @@ class MyDataset(data.Dataset):
 
         self.train = train
 
-        self.imside = imside  # 128, 224
-        self.chs = outchannels  # 1, 3
+        self.imside = imside
+        self.chs = outchannels
 
         self.text_path = txt
 
@@ -94,9 +88,9 @@ class MyDataset(data.Dataset):
 
                     T.Resize(self.imside),
                     T.RandomChoice(transforms=[
-                        T.ColorJitter(brightness=0, contrast=0.05, saturation=0, hue=0),  # 0.3 0.35
+                        T.ColorJitter(brightness=0, contrast=0.05, saturation=0, hue=0),
                         T.RandomResizedCrop(size=self.imside, scale=(0.8, 1.0), ratio=(1.0, 1.0)),
-                        T.RandomPerspective(distortion_scale=0.15, p=1),  # (0.1, 0.2) (0.05, 0.05)
+                        T.RandomPerspective(distortion_scale=0.15, p=1),
                         T.RandomChoice(transforms=[
                             T.RandomRotation(degrees=10, expand=False, center=(0.5 * self.imside, 0.0)),
                             T.RandomRotation(degrees=10, expand=False, center=(0.0, 0.5 * self.imside)),
@@ -115,15 +109,13 @@ class MyDataset(data.Dataset):
 
         txt_file = self.text_path
 
-        # 【修改】指定utf-8编码读取，支持中文路径
-        with open(txt_file, 'r', encoding='utf-8') as f:
+        with open(txt_file, 'r', encoding='utf-8-sig') as f:
             lines = f.readlines()
             for line in lines:
-                item = line.strip().split(' ')
+                item = line.strip().rsplit(maxsplit=1)
                 self.images_path.append(item[0])
                 self.images_label.append(item[1])
 
-    # 【新增】支持中文路径的图片加载函数
     def _load_image(self, img_path):
         """使用cv2加载图片以支持中文路径"""
         img_array = np.fromfile(img_path, dtype=np.uint8)
@@ -141,7 +133,6 @@ class MyDataset(data.Dataset):
 
         img_path2 = self.images_path[idx2]
 
-        # 【修改】使用新的加载函数替代Image.open()
         data = self._load_image(img_path)
         data = self.transforms(data)
 
@@ -222,10 +213,10 @@ class MyDataset2(data.Dataset):
         self.images_path = []
         self.images_label = []
 
-        with open(self.text_path, 'r', encoding='utf-8') as f:
+        with open(self.text_path, 'r', encoding='utf-8-sig') as f:
             lines = f.readlines()
             for line in lines:
-                item = line.strip().split(' ')
+                item = line.strip().rsplit(maxsplit=1)
                 self.images_path.append(item[0])
                 self.images_label.append(item[1])
 
@@ -233,10 +224,10 @@ class MyDataset2(data.Dataset):
         self.images_path_auxiliary = []
         self.images_label_auxiliary = []
 
-        with open(self.text_path_auxiliary, 'r', encoding='utf-8') as f:
+        with open(self.text_path_auxiliary, 'r', encoding='utf-8-sig') as f:
             lines = f.readlines()
             for line in lines:
-                item = line.strip().split(' ')
+                item = line.strip().rsplit(maxsplit=1)
                 self.images_path_auxiliary.append(item[0])
                 self.images_label_auxiliary.append(item[1])
 

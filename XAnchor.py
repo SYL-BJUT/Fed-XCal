@@ -60,9 +60,12 @@ from MetaFuse import (
 
 
 #X-Anchor aggregation
-def communication2(n, m, mode, server_model, models, client_weights):
+def communication2(n, m, mode, server_model, models, client_weights, *, paired_models=None):
+    mode = mode.lower()
+    if paired_models is not None and (mode != 'fedmylove' or len(paired_models) != len(models)):
+        raise ValueError('Paired aggregation requires two aligned modality groups')
     with torch.no_grad():
-        if mode.lower() == 'fedmylove':
+        if mode in ('fedmylove', 'fedavg'):
 
             for key in server_model.state_dict().keys():
                 if 'num_batches_tracked' in key:
@@ -84,13 +87,17 @@ def communication2(n, m, mode, server_model, models, client_weights):
 
                     is_classification_layer = any(pattern in key for pattern in ['fc1', 'arclayer_', 'drop'])
 
-                    if is_classification_layer:
+                    if mode == 'fedmylove' and is_classification_layer:
 
-                        print(f"Keeping personalized layer for client {client_idx}: {key}")
                         continue
                     else:
 
                         models[client_idx].state_dict()[key].data.copy_(server_model.state_dict()[key])
+
+            if paired_models is not None:
+                for first, second in zip(paired_models, models):
+                    # The first model can hold the pair average before it is sent to both.
+                    communication2(n, m, 'fedavg', first, (first, second), (0.5, 0.5))
 
     return server_model, models
 
@@ -263,7 +270,6 @@ def fit_enhanced1(run_id, epoch, model, data_loader, optimize=None, phase='train
     if epoch % 1 == 0 and phase == 'testing':
         if uncertainty_weighting is not None:
             current_weights = uncertainty_weighting.get_current_weights()
-            log_vars = uncertainty_weighting.get_log_vars()
 
             active_loss_names = []
             if USE_CE:
@@ -277,17 +283,15 @@ def fit_enhanced1(run_id, epoch, model, data_loader, optimize=None, phase='train
             if USE_CENTER:
                 active_loss_names.append('Center')
 
-            print(f'Epoch {epoch} [Com {current_com}/{total_com} :')
-            print(f'  {phase} loss: {loss:.5f}, Accuracy: {running_correct}/{total} ({accuracy:.3f}%)')
+            print(f'Epoch {epoch} [Com {current_com}/{total_com}] '
+                  f'{phase} loss: {loss:.5f}, Accuracy: {running_correct}/{total} ({accuracy:.3f}%)')
             print(
                 f'  原始损失值 - CE: {entroloss:.5f}, SupCon: {supconloss:.5f}, Prox: {proxloss:.5f}, ArcFace: {arcfaceloss:.5f}, Center: {centerloss:.5f}')
 
             if len(active_loss_names) > 0:
                 weights_str = ', '.join(
                     [f'{name}: {current_weights[i]:.4f}' for i, name in enumerate(active_loss_names)])
-                log_vars_str = ', '.join([f'{name}: {log_vars[i]:.4f}' for i, name in enumerate(active_loss_names)])
                 print(f'  学习到的权重 (1/σ²) - {weights_str}')
-                # print(f'  不确定性 log(σ²) - {log_vars_str}')
             if weight_log_file is not None and client_idx is not None:
                 all_weights = uncertainty_weighting.get_current_weights()
                 weight_ce = all_weights[0].item() if USE_CE else 0.0
@@ -524,13 +528,12 @@ def fit_enhanced2(run_id, epoch, model, data_loader, optimize=None, phase='train
     if epoch % 1 == 0 and phase == 'testing':
         if uncertainty_weighting is not None:
             current_weights = uncertainty_weighting.get_current_weights()
-            log_vars = uncertainty_weighting.get_log_vars()
 
             active_loss_names = []
             if USE_CE:
                 active_loss_names.append('CE')
             if USE_CONTRASTIVE:
-                active_loss_names.append('SupCon')
+                active_loss_names.append('SupCon (intra-modal)')
             if USE_FEDPROX:
                 active_loss_names.append('FedProx')
             if USE_ARCFACE:
@@ -540,17 +543,15 @@ def fit_enhanced2(run_id, epoch, model, data_loader, optimize=None, phase='train
             if USE_CMRA:
                 active_loss_names.append('CMRA')
 
-            print(f'Epoch {epoch} [Com {current_com}/{total_com} :')
-            print(f'  {phase} loss: {loss:.5f}, Accuracy: {running_correct}/{total} ({accuracy:.3f}%)')
+            print(f'Epoch {epoch} [Com {current_com}/{total_com}] '
+                  f'{phase} loss: {loss:.5f}, Accuracy: {running_correct}/{total} ({accuracy:.3f}%)')
             print(
-                f'  原始损失值 - CE: {entroloss:.5f}, SupCon: {supconloss:.5f}, Prox: {proxloss:.5f}, ArcFace: {arcfaceloss:.5f}, Center: {centerloss:.5f}, CMRA: {cmraloss:.5f}')
+                f'  原始损失值 - CE: {entroloss:.5f}, SupCon (intra-modal): {supconloss:.5f}, Prox: {proxloss:.5f}, ArcFace: {arcfaceloss:.5f}, Center: {centerloss:.5f}, CMRA: {cmraloss:.5f}')
 
             if len(active_loss_names) > 0:
                 weights_str = ', '.join(
                     [f'{name}: {current_weights[i]:.4f}' for i, name in enumerate(active_loss_names)])
-                log_vars_str = ', '.join([f'{name}: {log_vars[i]:.4f}' for i, name in enumerate(active_loss_names)])
                 print(f'  学习到的权重 (1/σ²) - {weights_str}')
-                # print(f'  不确定性 log(σ²) - {log_vars_str}')
             if weight_log_file is not None and client_idx is not None:
                 all_weights = uncertainty_weighting.get_current_weights()
                 weight_ce = all_weights[0].item() if USE_CE else 0.0
@@ -564,6 +565,6 @@ def fit_enhanced2(run_id, epoch, model, data_loader, optimize=None, phase='train
                         f"{current_com}\t{epoch}\t{client_idx}\t{weight_ce:.6f}\t{weight_supcon:.6f}\t{weight_fedprox:.6f}\t{weight_arcface:.6f}\t{weight_center:.6f}\t{weight_cmra:.6f}\n")
         else:
             print(
-                f'Epoch {epoch} [Com {current_com}/{total_com} 固定权重]: \t{phase} loss is \t{loss:.5f}, Entropy_loss is \t{entroloss:.5f}, SupCon_loss is \t{supconloss:.5f}, Prox_loss is \t{proxloss:.5f}, ArcFace_loss is \t{arcfaceloss:.5f}, Center_loss is \t{centerloss:.5f}, CMRA_loss is \t{cmraloss:.5f}; Accuracy is \t{running_correct}/{total} \t{accuracy:.3f}%')
+                f'Epoch {epoch} [Com {current_com}/{total_com} 固定权重]: \t{phase} loss is \t{loss:.5f}, Entropy_loss is \t{entroloss:.5f}, SupCon_intra_loss is \t{supconloss:.5f}, Prox_loss is \t{proxloss:.5f}, ArcFace_loss is \t{arcfaceloss:.5f}, Center_loss is \t{centerloss:.5f}, CMRA_loss is \t{cmraloss:.5f}; Accuracy is \t{running_correct}/{total} \t{accuracy:.3f}%')
 
     return loss, accuracy, delta_theta

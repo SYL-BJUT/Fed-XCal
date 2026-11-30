@@ -24,8 +24,6 @@ class GaborConv2d(nn.Module):
     def __init__(self, channel_in, channel_out, kernel_size, stride=1, padding=0, init_ratio=1):
         super(GaborConv2d, self).__init__()
 
-        # assert channel_in == 1
-
         self.channel_in = channel_in
         self.channel_out = channel_out
 
@@ -41,7 +39,6 @@ class GaborConv2d(nn.Module):
             init_ratio = 1.0
             print('input error!!!, require init_ratio > 0.0, using default...')
 
-        # initial parameters
         self._SIGMA = 9.2 * self.init_ratio
         self._FREQ = 0.057 / self.init_ratio
         self._GAMMA = 2.0
@@ -73,9 +70,6 @@ class GaborConv2d(nn.Module):
         x = x.float().to(sigma.device)
         y = y.float().to(sigma.device)
 
-        # x=x.float()
-        # y=y.float()
-
         # Rotated coordinate systems
         # [channel_out, <channel_in, kernel, kernel>], broadcasting
         x_theta = x * torch.cos(theta.view(-1, 1, 1, 1)) + y * torch.sin(theta.view(-1, 1, 1, 1))
@@ -93,7 +87,6 @@ class GaborConv2d(nn.Module):
         kernel = self.genGaborBank(self.kernel_size, self.channel_in, self.channel_out, self.sigma, self.gamma,
                                    self.theta, self.f, self.psi)
         self.kernel = kernel
-        # print(x.shape)
         out = F.conv2d(x, kernel, stride=self.stride, padding=self.padding)
 
         return out
@@ -138,7 +131,6 @@ class CompetitiveBlock_Mul_Ord_Comp(nn.Module):
     def __init__(self, channel_in, n_competitor, ksize, stride, padding, weight, init_ratio=1, o1=32, o2=12):
         super(CompetitiveBlock_Mul_Ord_Comp, self).__init__()
 
-        # assert channel_in == 1
         self.channel_in = channel_in
         self.n_competitor = n_competitor
 
@@ -148,10 +140,7 @@ class CompetitiveBlock_Mul_Ord_Comp(nn.Module):
                                         padding=ksize // 2, init_ratio=init_ratio)
         self.gabor_conv2d2 = GaborConv2d(channel_in=n_competitor, channel_out=n_competitor, kernel_size=ksize, stride=2,
                                          padding=ksize // 2, init_ratio=init_ratio)
-        ## 2 2 no conv layer
         # soft-argmax
-        # self.a = nn.Parameter(torch.FloatTensor([1]))
-        # self.b = nn.Parameter(torch.FloatTensor([0]))
 
         self.argmax = nn.Softmax(dim=1)
         self.argmax_x = nn.Softmax(dim=2)
@@ -166,22 +155,13 @@ class CompetitiveBlock_Mul_Ord_Comp(nn.Module):
 
         self.weight_chan = weight
         self.weight_spa = (1 - weight) / 2
-        # print(self.weight_chan)
 
     def forward(self, x):
-        #print(f"Input shape: {x.shape}")
         # 1-st order
         x = self.gabor_conv2d(x)
-        # print(x.shape)
         x1_1 = self.argmax(x)
         x1_2 = self.argmax_x(x)
         x1_3 = self.argmax_y(x)
-        # print(x1_1.dtype)
-        # print(x1_2.dtype)
-        # print(x1_3.dtype)
-        # print(x1_1.device)
-        # print(x1_2.device)
-        # print(x1_3.device)
         x_1 = self.weight_chan * x1_1 + self.weight_spa * (x1_2 + x1_3)
 
         x_1 = self.se1(x_1)
@@ -246,28 +226,11 @@ class ArcMarginProduct(nn.Module):
                 phi = torch.where(cosine > self.th, phi, cosine - self.mm)
 
             one_hot = torch.zeros(cosine.size(), device=cosine.device)
-            '''
-            print("Size of one_hot:", one_hot.size())
-            print("Size of label:", label.size())
-            print("Type of one_hot:", type(one_hot))
-            print("Type of label:", type(label))
-            unique_values = torch.unique(label)
-            max_value = torch.max(unique_values)
-            print("All values in label:", label)
-            print("行数:", one_hot.size(1))
-            if max_value >= one_hot.size(1):
-                print("Error: label contains values out of range.")
-            else:
-                print("All values in label are within the range of one_hot.")
-            out_of_range_values = torch.where(label >= one_hot.size(1))
-            print("Values in label that are out of range:", out_of_range_values)
-            '''
             one_hot.scatter_(1, label.view(-1, 1).long(), 1)
 
             output = (one_hot * phi) + ((1.0 - one_hot) * cosine)
             output *= self.s
         else:
-            # assert label is None
             cosine = F.linear(F.normalize(input), F.normalize(self.weight))
             output = self.s * cosine
 
@@ -285,7 +248,6 @@ class ccnet(torch.nn.Module):
         torch.autograd.set_detect_anomaly(True)
         self.num_classes = num_classes
 
-        # Competitive blocks with pre-defined kernel sizes, strides, and padding
         self.cb1 = CompetitiveBlock_Mul_Ord_Comp(channel_in=1, n_competitor=9, ksize=35, stride=3, padding=17,
                                                  init_ratio=1, weight=0.8)
         self.cb2 = CompetitiveBlock_Mul_Ord_Comp(channel_in=1, n_competitor=36, ksize=17, stride=3, padding=8,
@@ -293,41 +255,30 @@ class ccnet(torch.nn.Module):
         self.cb3 = CompetitiveBlock_Mul_Ord_Comp(channel_in=1, n_competitor=9, ksize=7, stride=3, padding=3,
                                                  init_ratio=0.25, weight=0.8)
 
-        # Total input size to the fully connected layer (after flattening)
-        # 54 channels (9+36+9) and 5x4 feature map size
-        self.fc = torch.nn.Linear(13152, 4096)  # Updated to 1080 input features
+        self.fc = torch.nn.Linear(13152, 4096)
         self.fc1 = torch.nn.Linear(4096, 2048)
 
-        # Dropout for regularization
         self.drop = torch.nn.Dropout(p=0.5)
 
-        # ArcMarginProduct for angular margin loss
         self.arclayer_ = ArcMarginProduct(2048, num_classes, s=30, m=0.5, easy_margin=False)
 
     def forward(self, x, y=None):
-        # Forward pass through the Competitive Blocks
         x1 = self.cb1(x)
         x2 = self.cb2(x)
         x3 = self.cb3(x)
 
-        # Flatten and concatenate the outputs
         x = torch.cat((x1, x2, x3), dim=1)
-        x = x.view(x.size(0), -1)  # Flatten the tensor
+        x = x.view(x.size(0), -1)
 
-        # Fully connected layers
         x1 = self.fc(x)
         x = self.fc1(x1)
 
-        # Concatenate the features from both fc layers
         fe = torch.cat((x1, x), dim=1)
 
-        # Apply dropout
         x = self.drop(x)
 
-        # Apply the ArcMarginProduct layer for classification
         x = self.arclayer_(x, y)
 
-        # Return the classification output and normalized feature vector
         return x, F.normalize(fe, dim=-1)
 
     def getFeatureCode(self, x):
@@ -336,19 +287,15 @@ class ccnet(torch.nn.Module):
         x2 = self.cb2(x)
         x3 = self.cb3(x)
 
-        # Flatten the outputs
         x1 = x1.view(x1.shape[0], -1)
         x2 = x2.view(x2.shape[0], -1)
         x3 = x3.view(x3.shape[0], -1)
 
-        # Concatenate the outputs from the three blocks
         x = torch.cat((x1, x2, x3), dim=1)
 
-        # Pass through the fully connected layers
         x = self.fc(x)
         x = self.fc1(x)
 
-        # Normalize the feature vector
         x = x / torch.norm(x, p=2, dim=1, keepdim=True)
 
         return x
@@ -421,41 +368,32 @@ class compnet(torch.nn.Module):
 
         self.num_classes = num_classes
 
-        # Competitive blocks with different kernel sizes, strides, and padding
         self.cb1 = CompetitiveBlock(channel_in=1, n_competitor=9, ksize=35, stride=3, padding=0, init_ratio=1)
         self.cb2 = CompetitiveBlock(channel_in=1, n_competitor=9, ksize=17, stride=3, padding=0, init_ratio=0.5)
         self.cb3 = CompetitiveBlock(channel_in=1, n_competitor=9, ksize=7, stride=3, padding=0, init_ratio=0.25)
 
-        # Fully connected layer
-        self.fc = torch.nn.Linear(9708, 512)  # Adjusted for the flattened input size
+        self.fc = torch.nn.Linear(9708, 512)
         self.drop = torch.nn.Dropout(p=0.25)
         self.arclayer = ArcMarginProduct(512, num_classes, s=30, m=0.5, easy_margin=False)
 
     def forward(self, x, y=None):
-        # Forward pass through the Competitive Blocks
         x1 = self.cb1(x)
         x2 = self.cb2(x)
         x3 = self.cb3(x)
 
-        # Flatten the outputs of each competitive block
         x1 = x1.view(x1.shape[0], -1)
         x2 = x2.view(x2.shape[0], -1)
         x3 = x3.view(x3.shape[0], -1)
 
-        # Concatenate the outputs from all blocks
         x = torch.cat((x1, x2, x3), dim=1)
 
-        # Pass through the fully connected layer
         x1 = self.fc(x)
 
-        # Apply dropout
         x = self.drop(x1)
 
-        # Use ArcMarginProduct for classification
         output = self.arclayer(x, y)
 
-        # Return both the classification output and the feature vector (before ArcMarginProduct)
-        feature_vector = x1  # The feature vector is the output of the fully connected layer
+        feature_vector = x1
         return output, feature_vector
 
     def getFeatureCode(self, x):
@@ -464,18 +402,14 @@ class compnet(torch.nn.Module):
         x2 = self.cb2(x)
         x3 = self.cb3(x)
 
-        # Flatten the outputs
         x1 = x1.view(x1.shape[0], -1)
         x2 = x2.view(x2.shape[0], -1)
         x3 = x3.view(x3.shape[0], -1)
 
-        # Concatenate the outputs from the three blocks
         x = torch.cat((x1, x2, x3), dim=1)
 
-        # Pass through the fully connected layer
         x = self.fc(x)
 
-        # Normalize the feature vector
         x = x / torch.norm(x, p=2, dim=1, keepdim=True)
 
         return x
@@ -496,10 +430,9 @@ class co3net(torch.nn.Module):
         self.cb2 = CompetitiveBlock(channel_in=1, n_competitor=36, ksize=17, stride=3, padding=8, init_ratio=0.5, o2=24)
         self.cb3 = CompetitiveBlock(channel_in=1, n_competitor=9, ksize=7, stride=3, padding=3, init_ratio=0.25)
 
-        self.fc = torch.nn.Linear(17328, 4096)  # <---
+        self.fc = torch.nn.Linear(17328, 4096)
         self.fc1 = torch.nn.Linear(4096, 2048)
         self.drop = torch.nn.Dropout(p=0.5)
-        # self.arclayer = torch.nn.Linear(1024,num_classes)
         self.arclayer = ArcMarginProduct(2048, num_classes, s=30, m=0.5, easy_margin=False)
 
     def forward(self, x, y=None):
@@ -511,8 +444,6 @@ class co3net(torch.nn.Module):
         x2 = x2.view(x2.shape[0], -1)
         x3 = x3.view(x3.shape[0], -1)
         x = torch.cat((x1, x2, x3), dim=1)
-
-        # g = self.g1(x)
 
         x1 = self.fc(x)
         x = self.fc1(x1)

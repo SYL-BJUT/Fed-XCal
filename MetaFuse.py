@@ -174,24 +174,39 @@ def save_roc_data_and_plot(scores, labels, save_dir, test_name):
         plt.savefig(img_file, dpi=300, bbox_inches='tight')
         plt.close()
 
-        print(f"ROC数据已保存到: {save_dir}")
-        print(f"  - JSON文件: {json_file}")
-        print(f"  - TXT文件: {txt_file}")
-        print(f"  - ROC图片: {img_file}")
-        print(f"  - AUC: {roc_auc:.6f}")
+        print(f"ROC saved to {save_dir} (AUC: {roc_auc:.6f})")
 
         return roc_auc
 
     except Exception as e:
         print(f"保存ROC数据时出错: {e}")
         return None
+def _training_margin_logits(logits, labels, head):
+    """Apply the ArcFace margin to the labeled class for checkpoint selection."""
+    result = logits.clone()
+    rows = torch.arange(labels.numel(), device=labels.device)
+    cosine = logits[rows, labels] / head.s
+    sine = (1 - cosine.square()).clamp(0, 1).sqrt()
+    phi = cosine * head.cos_m - sine * head.sin_m
+    if head.easy_margin:
+        phi = torch.where(cosine > 0, phi, cosine)
+    else:
+        phi = torch.where(cosine > head.th, phi, cosine - head.mm)
+    result[rows, labels] = phi * head.s
+    return result
+
+
 #MetaFuse train
-def train_weight_network(model1, model2, weight_network, gallery_file1, gallery_file2, args,batch_size=512):
+def train_weight_network(model1, model2, weight_network, gallery_file1, gallery_file2, args, batch_size=512,
+                         *, checkpoint_path='best_weight_network.pth'):
 
     print("开始权重网络训练...")
 
-    if os.path.exists('best_weight_network.pth'):
-        os.remove('best_weight_network.pth')
+    checkpoint_dir = os.path.dirname(checkpoint_path)
+    if checkpoint_dir:
+        os.makedirs(checkpoint_dir, exist_ok=True)
+    if os.path.exists(checkpoint_path):
+        os.remove(checkpoint_path)
 
 
 
@@ -199,13 +214,13 @@ def train_weight_network(model1, model2, weight_network, gallery_file1, gallery_
     np.random.seed(42)
     random.seed(42)
 
+    device = next(model1.parameters()).device
     trainset1 = MyDataset(txt=gallery_file1, transforms=None, train=True)
     trainset2 = MyDataset(txt=gallery_file2, transforms=None, train=True)
 
-    data_loader_train1 = DataLoader(dataset=trainset1, batch_size=batch_size, num_workers=2, shuffle=False)
-    data_loader_train2 = DataLoader(dataset=trainset2, batch_size=batch_size, num_workers=2, shuffle=False)
+    data_loader_train1 = DataLoader(dataset=trainset1, batch_size=batch_size, num_workers=getattr(args, "num_workers", 2), shuffle=False)
+    data_loader_train2 = DataLoader(dataset=trainset2, batch_size=batch_size, num_workers=getattr(args, "num_workers", 2), shuffle=False)
 
-    print("提取训练数据...")
     output1, _, feat1, targets1 = extract_features_and_outputs(data_loader_train1, model1)
     output2, _, feat2, targets2 = extract_features_and_outputs(data_loader_train2, model2)
 
@@ -221,35 +236,28 @@ def train_weight_network(model1, model2, weight_network, gallery_file1, gallery_
 
 
 
-    output1_tensor = torch.tensor(output1, dtype=torch.float32, device='cuda')
-    output2_tensor = torch.tensor(output2, dtype=torch.float32, device='cuda')
-    labels_tensor = torch.tensor(targets1, dtype=torch.long, device='cuda')
-
-
-
-    print(f"数据范围: output1=[{output1_tensor.min():.3f}, {output1_tensor.max():.3f}]")
-    print(f"        output2=[{output2_tensor.min():.3f}, {output2_tensor.max():.3f}]")
+    output1_tensor = torch.tensor(output1, dtype=torch.float32, device=device)
+    output2_tensor = torch.tensor(output2, dtype=torch.float32, device=device)
+    labels_tensor = torch.tensor(targets1, dtype=torch.long, device=device)
 
     with torch.no_grad():
-        pred1 = torch.argmax(output1_tensor, dim=1)
-        pred2 = torch.argmax(output2_tensor, dim=1)
+        selection_logits1 = _training_margin_logits(output1_tensor, labels_tensor, model1.arclayer_)
+        selection_logits2 = _training_margin_logits(output2_tensor, labels_tensor, model2.arclayer_)
+        pred1 = selection_logits1.argmax(dim=1)
+        pred2 = selection_logits2.argmax(dim=1)
         acc1 = (pred1 == labels_tensor).float().mean().item() * 100
         acc2 = (pred2 == labels_tensor).float().mean().item() * 100
         best_single = max(acc1, acc2)
 
-        print(f"   模型1准确率: {acc1:.2f}%")
-        print(f"   模型2准确率: {acc2:.2f}%")
+        print(f"Single-modality training accuracy: {acc1:.2f}% / {acc2:.2f}%")
 
         ideal_weights = calculate_ideal_weights(output1_tensor, output2_tensor, labels_tensor)
-        print(f"   理想权重统计: 均值=[{ideal_weights[:, 0].mean():.3f}, {ideal_weights[:, 1].mean():.3f}]")
-        print(f"               标准差={ideal_weights[:, 0].std():.3f}")
 
-
-    weight_network = weight_network.cuda()
+    weight_network = weight_network.to(device)
     optimizer = torch.optim.Adam(weight_network.parameters(), lr=args.wn_lr, weight_decay=args.wn_weight_decay)
     scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=args.wn_step_size, gamma=args.wn_gamma)
 
-    best_acc = 0.0
+    best_key = None
 
 
     for epoch in range(args.wn_epochs):
@@ -264,30 +272,30 @@ def train_weight_network(model1, model2, weight_network, gallery_file1, gallery_
         scheduler.step()
         weight_network.eval()
         with torch.no_grad():
-            fused_output = weights[:, 0:1] * output1_tensor + weights[:, 1:2] * output2_tensor
-            fused_pred = torch.argmax(fused_output, dim=1)
-            current_acc = (fused_pred == labels_tensor).float().mean().item() * 100
-            w1_mean = weights[:, 0].mean().item()
-            w1_std = weights[:, 0].std().item()
-            ideal_weights = calculate_ideal_weights(output1_tensor, output2_tensor, labels_tensor)
-            weight_similarity = F.cosine_similarity(weights, ideal_weights, dim=1).mean().item()
+            eval_weights = weight_network(output1_tensor, output2_tensor)
+            fused_output = eval_weights[:, :1] * selection_logits1 + eval_weights[:, 1:] * selection_logits2
+            correct = int((fused_output.argmax(dim=1) == labels_tensor).sum().item())
+            current_acc = 100 * correct / labels_tensor.numel()
+            weight_mse = F.mse_loss(eval_weights, ideal_weights).item()
         improvement = current_acc - best_single
         if epoch % 10 == 0 or improvement > 0.5:
             print(
                 f"Epoch {epoch:3d}: 监督损失={supervision_loss.item():.4f} 融合ACC={current_acc:.2f}% ({improvement:+.2f}%) ")
-        if current_acc > best_acc:
+        key = (correct, -weight_mse)
+        if math.isfinite(weight_mse) and (best_key is None or key > best_key):
+            best_key = key
+            best_epoch = epoch + 1
             best_acc = current_acc
-            torch.save(weight_network.state_dict(), 'best_weight_network.pth')
-            if improvement > 0.2:
-                print(f"新最佳: {best_acc:.2f}% (提升 {improvement:.2f}%)")
+            torch.save(weight_network.state_dict(), checkpoint_path)
 
-    if os.path.exists('best_weight_network.pth'):
+    if os.path.exists(checkpoint_path):
         try:
-            weight_network.load_state_dict(torch.load('best_weight_network.pth'))
+            weight_network.load_state_dict(torch.load(checkpoint_path, map_location=device, weights_only=True))
             final_improvement = best_acc - best_single
 
             print(
-                f"\n最佳融合ACC: {best_acc:.2f}% 性能提升: {final_improvement:+.2f}% ({final_improvement / best_single * 100:+.1f}%)")
+                f"\n选中 Epoch {best_epoch}: 融合ACC={best_acc:.2f}% "
+                f"权重MSE={-best_key[1]:.8g} 性能提升: {final_improvement:+.2f} 个百分点")
         except Exception as e:
             print(f"失败: {e}")
 
@@ -387,11 +395,9 @@ def calculate_comprehensive_loss(weights, output1, output2, labels, alpha=0, bet
 #MetaFuse test
 def test_with_weight_network(model1, model2, weight_network, gallery_file1, gallery_file2, query_file1, query_file2,
                              path_rst, use_product_reconstruction=0, roc_save_dir=None,
-                             test_name="test_with_weight_network"):
+                             test_name="test_with_weight_network", *, num_workers=2):
 
     global avgeer, avgacc
-    print('Start Testing with Weight Network!')
-    print('%s' % (time.strftime("%Y-%m-%d_%H-%M-%S", time.localtime())))
     print(f"使用测试模式: {'乘积重构' if use_product_reconstruction else '原始方法'}")
 
 
@@ -402,26 +408,23 @@ def test_with_weight_network(model1, model2, weight_network, gallery_file1, gall
         os.makedirs(path_hard)
 
 
+    device = next(model1.parameters()).device
     trainset1 = MyDataset(txt=gallery_file1, transforms=None, train=True)
     trainset2 = MyDataset(txt=gallery_file2, transforms=None, train=True)
     testset1 = MyDataset(txt=query_file1, transforms=None, train=False)
     testset2 = MyDataset(txt=query_file2, transforms=None, train=False)
 
     batch_size = 512
-    data_loader_train1 = DataLoader(dataset=trainset1, batch_size=batch_size, num_workers=2)
-    data_loader_train2 = DataLoader(dataset=trainset2, batch_size=batch_size, num_workers=2)
-    data_loader_test1 = DataLoader(dataset=testset1, batch_size=batch_size, num_workers=2)
-    data_loader_test2 = DataLoader(dataset=testset2, batch_size=batch_size, num_workers=2)
+    data_loader_train1 = DataLoader(dataset=trainset1, batch_size=batch_size, num_workers=num_workers)
+    data_loader_train2 = DataLoader(dataset=trainset2, batch_size=batch_size, num_workers=num_workers)
+    data_loader_test1 = DataLoader(dataset=testset1, batch_size=batch_size, num_workers=num_workers)
+    data_loader_test2 = DataLoader(dataset=testset2, batch_size=batch_size, num_workers=num_workers)
 
-
-    print("=== 提取特征和output ===")
     train_output1, _, featDB_train1, iddb_train1 = extract_features_and_outputs(data_loader_train1, model1)
     train_output2, _, featDB_train2, iddb_train2 = extract_features_and_outputs(data_loader_train2, model2)
     test_output1, _, featDB_test1, iddb_test1 = extract_features_and_outputs(data_loader_test1, model1)
     test_output2, _, featDB_test2, iddb_test2 = extract_features_and_outputs(data_loader_test2, model2)
 
-
-    print("=== 计算匹配分数 ===")
     s1, s2, l, ntest, ntrain = calculate_matching_scores(
         featDB_test1, featDB_test2, featDB_train1, featDB_train2,
         iddb_test1, iddb_test2, iddb_train1, iddb_train2
@@ -429,11 +432,10 @@ def test_with_weight_network(model1, model2, weight_network, gallery_file1, gall
 
     if use_product_reconstruction == 0:
 
-        print("=== 使用原始权重网络方法 ===")
         weight_network.eval()
         with torch.no_grad():
-            test_output1_tensor = torch.tensor(test_output1, dtype=torch.float32, device='cuda')
-            test_output2_tensor = torch.tensor(test_output2, dtype=torch.float32, device='cuda')
+            test_output1_tensor = torch.tensor(test_output1, dtype=torch.float32, device=device)
+            test_output2_tensor = torch.tensor(test_output2, dtype=torch.float32, device=device)
             test_weights = weight_network(test_output1_tensor, test_output2_tensor)
             test_weights_np = test_weights.cpu().numpy()
 
@@ -446,36 +448,25 @@ def test_with_weight_network(model1, model2, weight_network, gallery_file1, gall
                                    test_weights_np[:, 1:2] * s2_matrix)
             final_scores = final_scores_matrix.flatten()
 
-            print(f"权重统计:")
-            print(
-                f"  测试集权重1 - 均值: {test_weights_np[:, 0].mean():.4f}, 标准差: {test_weights_np[:, 0].std():.4f}")
-            print(
-                f"  测试集权重2 - 均值: {test_weights_np[:, 1].mean():.4f}, 标准差: {test_weights_np[:, 1].std():.4f}")
-
     else:
 
-        print("=== 使用乘积重构权重方法 ===")
         weight_network.eval()
         with torch.no_grad():
 
-            test_output1_tensor = torch.tensor(test_output1, dtype=torch.float32, device='cuda')
-            test_output2_tensor = torch.tensor(test_output2, dtype=torch.float32, device='cuda')
+            test_output1_tensor = torch.tensor(test_output1, dtype=torch.float32, device=device)
+            test_output2_tensor = torch.tensor(test_output2, dtype=torch.float32, device=device)
             query_weights = weight_network(test_output1_tensor, test_output2_tensor)
             query_weights_np = query_weights.cpu().numpy()  # [ntest, 2]
 
 
-            train_output1_tensor = torch.tensor(train_output1, dtype=torch.float32, device='cuda')
-            train_output2_tensor = torch.tensor(train_output2, dtype=torch.float32, device='cuda')
+            train_output1_tensor = torch.tensor(train_output1, dtype=torch.float32, device=device)
+            train_output2_tensor = torch.tensor(train_output2, dtype=torch.float32, device=device)
             gallery_weights = weight_network(train_output1_tensor, train_output2_tensor)
             gallery_weights_np = gallery_weights.cpu().numpy()  # [ntrain, 2]
 
 
             s1_matrix = s1.reshape(ntest, ntrain)
             s2_matrix = s2.reshape(ntest, ntrain)
-
-
-            print("计算乘积重构权重矩阵...")
-
 
             raw_w1_matrix = np.outer(query_weights_np[:, 0], gallery_weights_np[:, 0])
             raw_w2_matrix = np.outer(query_weights_np[:, 1], gallery_weights_np[:, 1])
@@ -489,42 +480,14 @@ def test_with_weight_network(model1, model2, weight_network, gallery_file1, gall
             final_scores_matrix = final_w1_matrix * s1_matrix + final_w2_matrix * s2_matrix
             final_scores = final_scores_matrix.flatten()
 
-
-            print(f"权重统计:")
-            print(
-                f"  查询权重1 - 均值: {query_weights_np[:, 0].mean():.4f}, 标准差: {query_weights_np[:, 0].std():.4f}")
-            print(
-                f"  查询权重2 - 均值: {query_weights_np[:, 1].mean():.4f}, 标准差: {query_weights_np[:, 1].std():.4f}")
-            print(
-                f"  库存权重1 - 均值: {gallery_weights_np[:, 0].mean():.4f}, 标准差: {gallery_weights_np[:, 0].std():.4f}")
-            print(
-                f"  库存权重2 - 均值: {gallery_weights_np[:, 1].mean():.4f}, 标准差: {gallery_weights_np[:, 1].std():.4f}")
-            print(f"  配对权重1 - 均值: {final_w1_matrix.mean():.4f}, 标准差: {final_w1_matrix.std():.4f}")
-            print(f"  配对权重2 - 均值: {final_w2_matrix.mean():.4f}, 标准差: {final_w2_matrix.std():.4f}")
-
-
-    print("=== 计算性能指标 ===")
     calculate_rank1_accuracy(iddb_test1, iddb_train1, final_scores, ntest, ntrain, path_rst)
 
 
-    if not os.path.exists(os.path.join(path_rst, 'veriEER')):
-        os.makedirs(os.path.join(path_rst, 'veriEER'))
-
-    with open(os.path.join(path_rst, 'veriEER/scores_VeriEER.txt'), 'w') as f:
-        for i in range(len(final_scores)):
-            f.write(f"{final_scores[i]} {l[i]}\n")
-
-
-    pathScore = os.path.join(path_rst, 'veriEER/scores_VeriEER.txt')
-    surname = 'scores_VeriEER'
-    getGI(pathScore, surname)
-    getEER(pathScore, surname)
-
+    report_verification_scores(final_scores, l, path_rst)
 
     if roc_save_dir is not None:
         save_roc_data_and_plot(final_scores, l, roc_save_dir, test_name)
 
-    print('Testing completed!')
     print(f"结果保存在: {path_rst}")
 def extract_features_and_outputs(data_loader, model):
 
@@ -532,12 +495,13 @@ def extract_features_and_outputs(data_loader, model):
     outputs = []
     outputs_softmax = []
     targets = []
+    device = next(model.parameters()).device
 
     model.eval()
     with torch.no_grad():
         for batch_id, (datas, target) in enumerate(data_loader):
-            data = datas[0].cuda()
-            target = target.cuda()
+            data = datas[0].to(device)
+            target = target.to(device)
 
 
             model_output = model(data, target)
@@ -552,13 +516,13 @@ def extract_features_and_outputs(data_loader, model):
             output_softmax = torch.nn.functional.softmax(output, dim=1)
 
             outputs.append(output.cpu().numpy())
-            outputs_softmax.append(output_softmax.cpu().numpy())  # 新增
+            outputs_softmax.append(output_softmax.cpu().numpy())
             features.append(codes.cpu().numpy())
             targets.append(target.cpu().numpy())
 
 
     outputs = np.concatenate(outputs, axis=0)
-    outputs_softmax = np.concatenate(outputs_softmax, axis=0)  # 新增
+    outputs_softmax = np.concatenate(outputs_softmax, axis=0)
     features = np.concatenate(features, axis=0)
     targets = np.concatenate(targets, axis=0)
 
@@ -614,18 +578,24 @@ def calculate_matching_scores(featDB_test1, featDB_test2, featDB_train1, featDB_
 
     return np.array(s1), np.array(s2), np.array(l), ntest, ntrain
 
+def report_verification_scores(scores, labels, output_dir):
+    score_dir = os.path.join(output_dir, "veriEER")
+    os.makedirs(score_dir, exist_ok=True)
+    score_path = os.path.join(score_dir, "scores_VeriEER.txt")
+    with open(score_path, "w", encoding="utf-8") as file:
+        file.writelines(f"{score} {label}\n" for score, label in zip(scores, labels))
+
+    if 1 not in labels or -1 not in labels:
+        print("Verification metrics require both genuine and impostor matches.")
+        return
+
+    getGI(score_path, "scores_VeriEER")
+    getEER(score_path, "scores_VeriEER")
+
+
 def getGI(pathScore, surname):
 
     pathIn = os.path.dirname(pathScore)
-    scorename = os.path.basename(pathScore)
-
-    print('\n')
-    print('pathIn: ', pathIn)
-    print('scorename: ', scorename)
-    print('surname:', surname)
-
-    print('start to load matching scores ...\n')
-
 
     pathOut = os.path.join(pathIn, surname)
     if os.path.exists(pathOut) == False:
@@ -662,8 +632,8 @@ def getGI(pathScore, surname):
     samples = 100
 
 
-    inscore = (inscore - minvin) / (maxvin - minvin) * samples
-    outscore = (outscore - minvo) / (maxvo - minvo) * samples
+    inscore = (inscore - minvin) / (maxvin - minvin) * samples if maxvin > minvin else np.zeros_like(inscore)
+    outscore = (outscore - minvo) / (maxvo - minvo) * samples if maxvo > minvo else np.zeros_like(outscore)
 
 
     histin = np.zeros((samples + 1, 1), dtype='int32')
@@ -690,7 +660,7 @@ def getGI(pathScore, surname):
     sumtmp = np.sum(histo)
     histo = histo / sumtmp * 100
 
-    plt.figure(1)
+    plt.figure()
 
     plt.plot(np.linspace(0, 1, samples + 1) * (maxvo - minvo) + minvo, histo, 'r', label='Impostor')
 
@@ -700,10 +670,11 @@ def getGI(pathScore, surname):
     plt.xlabel('Matching Score', fontsize=13)
     plt.ylabel('Percentage (%)', fontsize=13)
 
-    plt.ylim([0, 1.2 * np.max([histin.max(), histo.max()])])  # 设置y轴的上限为最大值的1.2倍
+    plt.ylim([0, 1.2 * np.max([histin.max(), histo.max()])])
     plt.grid(True)
 
     plt.savefig(os.path.join(pathOut, 'GI_curve.png'))
+    plt.close()
 
 
     with open(os.path.join(pathOut, 'matching_score_distr.txt'), 'w') as f:
@@ -725,8 +696,6 @@ def getGI(pathScore, surname):
         for i in range(samples + 1):
             f.writelines('%.4f %.4f %.4f %.4f\n' % (xin[i], histin[i], xo[i], histo[i]))
 
-    print('done!\n')
-    # 检查命令行参数
 def getEER(pathScore, surname):
     global avgeer, avgacc
     pathIn = os.path.dirname(pathScore)
@@ -741,13 +710,7 @@ def getEER(pathScore, surname):
     inscore = scores[scores[:, 1] == 1, 0]
     outscore = scores[scores[:, 1] == -1, 0]
 
-    print('scores loading done!\n')
-
-    print('start to calculate EER ...')
     start = time.time()
-
-    print('numbers of inner & outer matching:')
-    print(inscore.shape, outscore.shape)
 
     mIn = inscore.mean()
     mOut = outscore.mean()
@@ -805,6 +768,7 @@ def getEER(pathScore, surname):
     plt.savefig(os.path.join(pathOut, 'ROC.png'))
 
     pdf.savefig()
+    plt.close()
 
     plt.figure()
     plt.plot(fpr, fnr, color='b', linestyle='-', marker='^', label='DET curve')
@@ -821,6 +785,7 @@ def getEER(pathScore, surname):
     plt.savefig(os.path.join(pathOut, 'DET.png'))
 
     pdf.savefig()
+    plt.close()
 
     plt.figure()
     plt.plot(thresholds, fpr, color='r', linestyle='-', marker='.', label='FAR')
@@ -834,7 +799,5 @@ def getEER(pathScore, surname):
     plt.savefig(os.path.join(pathOut, 'FAR_FRR.png'))
 
     pdf.savefig()
+    plt.close()
     pdf.close()
-
-    print('done')
-

@@ -215,13 +215,10 @@ class UncertaintyWeighting(nn.Module):
             initial_weights_tensor = torch.tensor(initial_weights, dtype=torch.float32)
             log_vars_init = -torch.log(initial_weights_tensor)
             self.log_vars = nn.Parameter(log_vars_init)
-            print(f"Uncertainty Weighting初始化: num_tasks={num_tasks}, 自定义初始化")
-            print(
-                f"初始权重: CE={initial_weights[0]:.4f}, SupCon={initial_weights[1]:.4f}, MSE={initial_weights[2]:.4f}, FedProx={initial_weights[3]:.4f}, ArcFace={initial_weights[4]:.4f}, Center={initial_weights[5]:.4f}")
 
     def forward(self, losses_dict):
 
-        loss_names_order = ['ce', 'supcon', 'mse', 'fedprox', 'arcface', 'center']
+        loss_names_order = ['ce', 'supcon', 'mse', 'fedprox', 'arcface', 'center', 'cmra']
 
         active_loss_names = [name for name in loss_names_order if name in losses_dict]
         losses = [losses_dict[name] for name in active_loss_names]

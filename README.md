@@ -22,11 +22,26 @@ python ./genText.py
 ```
 
 #### Training
+
+Choose the entry point for your modalities.
+
+- **Palmprint–palm vein**  `main.py` (BLUE–NIR, WHT–700, and TP–TV). The default is 100 communication rounds and 1,300 classes. This entry enables pairwise FedAvg after the two same-modality aggregations.
+- **Fingerprint–finger vein**  `main_finger.py` (FV-USM–ST, HKPU–SR, and SV–SP). The default is 30 communication rounds and 1,389 classes. This entry uses CMRA during local training and aggregates the two modality groups separately.
+
+Generate the fingerprint and finger-vein split and start training from the repository root.
+
+```bash
+python genText.py --finger
+python main_finger.py
+```
+
+The generator takes the first three images per identity for training and the remaining images for testing, following the order in the paired raw lists. Ensure that the image paths in the lists resolve on your machine. To reuse an existing split, run `python main_finger.py --data-dir PATH` with paired `client_0_train.txt` through `client_5_train.txt` and the corresponding `_test.txt` files. The client order is FV-USM, ST, HKPU, SR, SV, SP. Finger results and MetaFuse checkpoints are saved under `Results/finger/`.
+
 After you prepare the training and testing texts, you can configure the framework via command-line arguments. 
 
 * `--batch_size`: The size of batch to be used for local training. (default: `512`)
 * `--epoch_num`: The number of local training epochs. (default: `3`)
-* `--com`: The number of federated communication rounds. (default: `100`)
+* `--com`: The number of federated communication rounds. (defaults: `100` for palm, `30` for finger)
 * `--temp`: The temperature value in the contrastive loss. (default: `0.07`)
 * `--weight1`: The weight of cross-entropy loss when uncertainty weighting is not used. (default: `0.7`)
 * `--weight2`: The weight of contrastive loss when uncertainty weighting is not used. (default: `0.15`)
@@ -45,10 +60,10 @@ After you prepare the training and testing texts, you can configure the framewor
 * `--wn_step_size`: Step size for weight network LR scheduler. (default: `50`)
 * `--wn_gamma`: Gamma decay for weight network LR scheduler. (default: `0.8`)
 * `--wn_epochs`: Number of epochs to train the weight network. (default: `500`)
-* `--id_num`: The total number of identity classes across all clients. (default: `1300`)
+* `--id_num`: The total number of identity classes across all clients. (defaults: `1300` for palm, `1389` for finger)
 * `--gpu_id`: The ID of the training GPU. (default: `'1'`)
 * `--seed`: The random seed. (default: `42`)
-* `--model_save_dir`: The path for saving single/multi-modal testing results. (default: `./Results/Saved models/`)
+* `--model_save_dir`: The directory for saving the six backbone checkpoints.
 
 #### Acknowledgments
 Thanks to all my cooperators, they contributed so much to this work.

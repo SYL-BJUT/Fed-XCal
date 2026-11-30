@@ -40,9 +40,6 @@ def saveimgs(act, dir='featImgs', epoch=0):
     if not os.path.exists(dir):
         os.makedirs(dir)
 
-    # when input more than one layer
-    # for id, act in enumerate(acts):
-
     act = act.detach().cpu().numpy()
 
     b, c, h, w = act.shape
@@ -64,11 +61,6 @@ def saveimgs(act, dir='featImgs', epoch=0):
     im = Image.fromarray(imgs.astype("uint8")).convert('L')
 
     im.save(os.path.join(dir, 'layer'+('_ep%04d'%epoch)+'.png'))
-    # im.save(os.path.join(dir, 'layer'+str(id)+('_ep%04d'%epoch)+'.png'))
-    # cv2.imwrite(os.path.join(dir, 'layer'+str(id)+('_ep%04d'%epoch)+'.png'), imgs)
-    # img = np.array(img, dtype=np.uint8)
-
-
 
 
 def saveimgs2(act, dir='featImgs', epoch=0):
@@ -85,7 +77,7 @@ def saveimgs2(act, dir='featImgs', epoch=0):
 
     b, c, h, w = act.shape
 
-    fig = plt.figure(figsize=(100, int(100.*b/c)))#
+    fig = plt.figure(figsize=(100, int(100.*b/c)))
     fig.subplots_adjust(left=0, right=1, bottom=0, top=1, hspace=0.1, wspace=0.1)
 
     for bid in range(b): # batch id
@@ -111,8 +103,6 @@ def saveimgs3(netOut, name='feat', featflag=False):
 
     imgs = (imgs-imgs.min())/(imgs.max()-imgs.min()+1e-8)*255
     cv2.imwrite(name+'.bmp', imgs.astype(np.uint8))
-    # imgs = Image.fromarray(imgs.numpy())
-    # imgs.save(name+'.jpg')
 
 
 class RegLayers():
@@ -199,9 +189,6 @@ def saveGaborFilters(net, epoch):
     for o in range(channel_out):
         for i in range(channel_in):
             ws = kernel[o, i, :, :]
-            # plt.matshow(ws, cmap='gist_gray')
-            # plt.savefig('gaborfilters/%03d.png'%o )
-            # plt.show()
             img = ws
             img = (img - img.min())/(img.max()-img.min()+1e-10)*255
             im = Image.fromarray(img.astype("uint8")).convert('L')
@@ -241,7 +228,6 @@ def printParameters(net):
     print the learable parameters of the Competitive Block
     '''
     if net.fc.weight.device == 'cpu':
-        print('------learnable parameters------')
         print('cb1-(a,b): ', net.cb1.a, '\t', net.cb1.b)
         print('cb2-(a,b): ', net.cb2.a, '\t', net.cb2.b)
         print('cb3-(a,b): ', net.cb3.a, '\t', net.cb3.b)
@@ -250,9 +236,7 @@ def printParameters(net):
         print('cb1 %.6f \t%.6f \t%.6f'%(net.cb1.gabor_conv2d.sigma, net.cb1.gabor_conv2d.gamma, net.cb1.gabor_conv2d.f))
         print('cb2 %.6f \t%.6f \t%.6f'%(net.cb2.gabor_conv2d.sigma, net.cb2.gabor_conv2d.gamma, net.cb2.gabor_conv2d.f))
         print('cb3 %.6f \t%.6f \t%.6f'%(net.cb3.gabor_conv2d.sigma, net.cb3.gabor_conv2d.gamma, net.cb3.gabor_conv2d.f))
-        print('--------------------------------')
     else:
-        print('------learnable parameters------')
         print('cb1-(a,b): ', net.cb1.a.item(), '\t', net.cb1.b.item())
         print('cb2-(a,b): ', net.cb2.a.item(), '\t', net.cb2.b.item())
         print('cb3-(a,b): ', net.cb3.a.item(), '\t', net.cb3.b.item())
@@ -261,7 +245,6 @@ def printParameters(net):
         print('cb1 %.6f \t%.6f \t%.6f'%(net.cb1.gabor_conv2d.sigma.item(),  net.cb1.gabor_conv2d.gamma.item(), net.cb1.gabor_conv2d.f.item()))
         print('cb2 %.6f \t%.6f \t%.6f'%(net.cb2.gabor_conv2d.sigma.item(), net.cb2.gabor_conv2d.gamma.item(), net.cb2.gabor_conv2d.f.item()))
         print('cb3 %.6f \t%.6f \t%.6f'%(net.cb3.gabor_conv2d.sigma.item(), net.cb3.gabor_conv2d.gamma.item(), net.cb3.gabor_conv2d.f.item()))
-        print('--------------------------------')
 
 
 def saveParameters(net, epoch):

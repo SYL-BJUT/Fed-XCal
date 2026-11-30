@@ -28,19 +28,12 @@ else:
     surname = sys.argv[2]
 
 pathIn = os.path.dirname(pathScore)
-scorename = os.path.basename(pathScore)
 
-print('pathIn: ', pathIn)
-print('scorename: ', scorename)
-print('surname:', surname)
-
-print('start to load matching scores ...')
 
 pathOut = os.path.join(pathIn, surname)
 if os.path.exists(pathOut) == False:
     os.makedirs(pathOut)
 
-# From .txt:
 scores = np.loadtxt(pathScore)
 
 # genuine label == 1, impostor label == -1
@@ -48,13 +41,9 @@ scores = np.loadtxt(pathScore)
 inscore = scores[scores[:, 1] == 1, 0]
 outscore = scores[scores[:, 1] == -1, 0]
 
-print('scores loading done!\n')
 
-print('start to calculate EER ...')
 start = time.time()
 
-print('numbers of inner & outer matching:')
-print(inscore.shape, outscore.shape)
 
 # inner should be bigger than outer (metrics.roc_curve requires similarity-based matching score)
 mIn = inscore.mean()
@@ -63,25 +52,20 @@ if mIn < mOut:
     inscore = -inscore
     outscore = -outscore
 
-# Combining both genuine and impostor scores
 y = np.vstack((np.ones((len(inscore), 1)), np.zeros((len(outscore), 1))))
 scores = np.vstack((inscore.reshape(-1, 1), outscore.reshape(-1, 1)))
 
-# Use a finer threshold grid (1000 points between min and max scores)
 thresholds = np.linspace(np.min(scores), np.max(scores), 1000)
 
-# Calculate ROC curve using finer thresholds
 fpr, tpr, thresholds = metrics.roc_curve(y, scores, pos_label=1)
 fnr = 1 - tpr
 
-# Compute AUC
 roc_auc = auc(fpr, tpr)
 
 # EER calculation via intersection of FPR and FNR
 eer = brentq(lambda x: 1. - x - interp1d(fpr, tpr)(x), 0., 1.)
 thresh = interp1d(fpr, thresholds)(eer)
 
-# Reverse back thresholds if needed
 if mIn < mOut:
     thresh = -thresh
     thresholds = -thresholds
@@ -95,7 +79,6 @@ eer_1_2 = (fpr[idx] + (1 - tpr[idx])) / 2.0
 th_1_2 = thresholds[idx]
 print('eer_1/2: %.6f%% th_1/2: %.3f auc: %.10f' % (eer_1_2 * 100, th_1_2, roc_auc))
 
-# Write results to file
 with open(os.path.join(pathOut, 'rst_eer_th_auc.txt'), 'w') as f:
     f.writelines('%.10f %.4f %.10f\n' % (eer * 100, thresh, roc_auc))  # fitted EER curve
     f.writelines('%.10f %.4f %.10f\n' % (eer_1_2 * 100, th_1_2, -1))  # mean EER, roc_auc: -1 not used
@@ -154,5 +137,3 @@ plt.savefig(os.path.join(pathOut, 'FAR_FRR.png'))
 pdf.savefig()
 
 pdf.close()
-
-print('done')
