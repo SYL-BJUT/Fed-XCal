@@ -364,7 +364,7 @@ def fit_enhanced2(run_id, epoch, model, data_loader, optimize=None, phase='train
 
     con_criterion = SimplifiedSupConLoss(temperature=args.temp).cuda()
     criterion = nn.CrossEntropyLoss().cuda()
-    cmra_criterion = CMRALoss().cuda()  # CMRA关系矩阵锚定损失
+    cmra_criterion = CMRALoss().cuda()  # Cross-modal relation-matrix anchoring loss.
 
     for batch_id, (datas, target) in enumerate(data_loader):
         data = datas[0].cuda()

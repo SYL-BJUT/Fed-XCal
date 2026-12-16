@@ -212,7 +212,7 @@ def test0(model, gallery_file, query_file, path_rst):
 
     path_hard = os.path.join(path_rst, 'rank1_hard')
 
-    trainset = MyDataset(txt=gallery_file, transforms=None, train=True)
+    trainset = MyDataset(txt=gallery_file, transforms=None, train=False)
     testset = MyDataset(txt=query_file, transforms=None, train=False)
 
     batch_size = 512
@@ -317,7 +317,7 @@ def test0(model, gallery_file, query_file, path_rst):
         if os.path.exists(pathOut) == False:
             os.makedirs(pathOut)
 
-        # 从.txt文件加载分数 第一列是分数，第二列是标签（1为genuine，-1为impostor）
+        # Score files contain a score and a label per row (1 for genuine, -1 for impostor).
         scores = np.loadtxt(pathScore)
         if scores.size == 0 or scores.ndim == 1:
             print(f"Warning: {pathScore} is empty or contains unexpected data.")
@@ -338,7 +338,6 @@ def test0(model, gallery_file, query_file, path_rst):
 
         samples = 100
 
-        # 将两组分数归一化到0到samples的范围内
         inscore = (inscore - minvin) * (samples / (maxvin - minvin) if maxvin > minvin else 0)
         outscore = (outscore - minvo) * (samples / (maxvo - minvo) if maxvo > minvo else 0)
 
@@ -588,7 +587,6 @@ def fit(run_id, epoch, model, data_loader, optimize=None, phase='training', k=1)
         preds = output.data.max(dim=1, keepdim=True)[1]
         running_correct += preds.eq(target.data.view_as(preds)).cpu().sum().numpy()
 
-        # 反向传播和优化
         if phase == 'training':
             loss.backward()
             optimize.step()
@@ -1246,7 +1244,7 @@ def _fit_psfed_palm(args, train, query_paths, output, checkpoints, device):
     for index, model in enumerate(clients):
         def extract(loader):
             return _extract_features(model, loader, device, logits=False)
-        gallery = _loader(train[index], FUSION_BATCH_SIZE, args.num_workers, augment=True)
+        gallery = _loader(train[index], FUSION_BATCH_SIZE, args.num_workers, augment=False)
         query = _loader(query_paths[index], FUSION_BATCH_SIZE, args.num_workers, augment=False)
         _evaluate_single(args, MODALITIES[index], gallery, query, extract, output)
 
@@ -1502,7 +1500,7 @@ def _run_fusion(args, clients, anchors, predictors, train, query_paths, output, 
     results = []
     for name, slots, predictor in zip(PAIR_NAMES, pair_slots, predictors):
         galleries = [_loader(train[index], FUSION_BATCH_SIZE, args.num_workers,
-                              augment=not fedpalm, fedpalm=fedpalm) for index in slots]
+                              augment=False, fedpalm=fedpalm) for index in slots]
         queries = [_loader(query_paths[index], FUSION_BATCH_SIZE, args.num_workers,
                             augment=False, fedpalm=fedpalm) for index in slots]
         gallery_data = [_extract_features(clients[index], loader, device, logits=True)
@@ -2084,7 +2082,6 @@ if __name__ == "__main__":
             for com in range(args.com):
                 print(f"\nCommunication Round {com + 1}/{args.com}")
 
-                # 1. 客户端本地训练
                 for idx in range(6):
                     print(com, names[idx])
                     for epoch in range(args.epoch_num):
@@ -2250,7 +2247,6 @@ if __name__ == "__main__":
                 Triplet_loss = 0
                 running_correct = 0
 
-                # 获取训练前的模型权重，并设置为 requires_grad=True
                 prev_weights = {name: param.clone().detach().requires_grad_(True) for name, param in
                                 model.named_parameters()}
 
@@ -2282,8 +2278,8 @@ if __name__ == "__main__":
                         negative = next(index for index, label in enumerate(labels) if label != labels[anchor])
                         ce5 = F.triplet_margin_loss(fe1[anchor], fe1[positive], fe1[negative], margin=0.5)
 
-                    ce = criterion(output, target)  # 交叉熵损失
-                    ce2 = con_criterion(fe, target)  # 对比损失
+                    ce = criterion(output, target)
+                    ce2 = con_criterion(fe, target)
 
                     batch_classes, local_labels = torch.unique(target, return_inverse=True)
                     ce6 = DPArcFaceLoss(num_classes=batch_classes.numel(), feat_dim=fe1.shape[1], s=64, m=0.5).to(device)
@@ -2301,16 +2297,12 @@ if __name__ == "__main__":
                     preds = output.data.max(dim=1, keepdim=True)[1]
                     running_correct += preds.eq(target.data.view_as(preds)).cpu().sum().numpy()
 
-                    # 反向传播和优化
                     if phase == 'training':
                         loss.backward()
                         optimize.step()
 
-                # 获取训练后的模型权重
                 current_weights = {name: param for name, param in model.named_parameters()}
 
-                # 计算权重差异 delta_theta
-                # 计算时仍然可以计算梯度，因为 prev_weights 和 current_weights 都设置了 requires_grad=True
                 delta_theta = {key: current_weights[key] - prev_weights[key] for key in current_weights.keys()}
 
                 total = len(data_loader.dataset)
@@ -2402,11 +2394,9 @@ if __name__ == "__main__":
                         featDB_test = np.concatenate((featDB_test, codes), axis=0)
                         iddb_test = np.concatenate((iddb_test, y))
 
-                # 获取gallery和query的样本数量
                 ntest = featDB_test.shape[0]
                 ntrain = featDB_train.shape[0]
 
-                # 构建二维距离矩阵（避免自身匹配问题）
                 l = []  # intra-class or inter-class matching
                 dis_matrix = np.full((ntest, ntrain), np.inf)
 
@@ -2414,7 +2404,7 @@ if __name__ == "__main__":
                     feat1 = featDB_test[i]
 
                     for j in range(ntrain):
-                        # 同一文件时，避免样本与自身匹配
+                        # Exclude self-matches when the gallery and query use the same manifest.
                         if gallery_file == query_file and fileDB_test[i] == fileDB_train[j]:
                             continue
 
@@ -2430,7 +2420,7 @@ if __name__ == "__main__":
                         else:
                             l.append(-1)
 
-                # 将有效配对的距离展平为列表（用于EER计算）
+                # Exclude skipped pairs from the distances used to compute EER.
                 s = dis_matrix[np.isfinite(dis_matrix)].tolist()
 
                 if not os.path.exists(path_rst + 'veriEER'):
@@ -2477,7 +2467,6 @@ if __name__ == "__main__":
             for com in range(args.com):
                 print(f"\nCommunication Round {com + 1}/{args.com}")
 
-                # 1. 客户端本地训练
                 for idx in range(6):
                     print(com, names[idx])
                     for epoch in range(args.epoch_num):
@@ -2762,7 +2751,6 @@ if __name__ == "__main__":
             for com in range(args.com):
                 print(f"\nCommunication Round {com + 1}/{args.com}")
 
-                # 1. 客户端本地训练
                 for idx in range(6):
                     print(com, names[idx])
                     for epoch in range(args.epoch_num):
@@ -2839,7 +2827,6 @@ if __name__ == "__main__":
             for com in range(args.com):
                 print(f"\nCommunication Round {com + 1}/{args.com}")
 
-                # 1. 客户端本地训练
                 for idx in range(6):
                     print(com, names[idx])
                     for epoch in range(args.epoch_num):

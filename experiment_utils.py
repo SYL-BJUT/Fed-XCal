@@ -43,7 +43,7 @@ def Dataset2(train_set_files, batch_size):
 def test0(model, gallery_file, query_file,  roc_save_dir=None, test_name="test0"):
     print('Start Testing!')
 
-    trainset = MyDataset(txt=gallery_file, transforms=None, train=True)
+    trainset = MyDataset(txt=gallery_file, transforms=None, train=False)
     testset = MyDataset(txt=query_file, transforms=None, train=False)
 
     batch_size = 512

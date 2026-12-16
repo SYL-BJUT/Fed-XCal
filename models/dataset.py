@@ -117,7 +117,7 @@ class MyDataset(data.Dataset):
                 self.images_label.append(item[1])
 
     def _load_image(self, img_path):
-        """使用cv2加载图片以支持中文路径"""
+        """Load an image with OpenCV while supporting non-ASCII paths."""
         img_array = np.fromfile(img_path, dtype=np.uint8)
         img = cv2.imdecode(img_array, cv2.IMREAD_GRAYSCALE)
         return Image.fromarray(img)
@@ -148,23 +148,13 @@ class MyDataset(data.Dataset):
 
 
 class MyDataset2(data.Dataset):
-    '''
-    Load and process the ROI images with 3 views::
-    
-    INPUT::
-    txt: a text file containing pathes & labels of the input images (主数据集)
-    txt_auxiliary: a text file for the third view (辅助数据集)
-    transforms: None
-    train: True for a training set, and False for a testing set
-    imside: the image size of the output image [imside x imside]
-    outchannels: 1 for grayscale image, and 3 for RGB image
+    """Load three ROI views and an identity label from paired manifests.
 
-    OUTPUT::
-    返回3个视图：[data1, data2, data3], label
-    - data1: 原始图片（来自主数据集）
-    - data2: 同类样本（来自主数据集）
-    - data3: 同类样本（来自辅助数据集）
-    '''
+    The first view comes from the primary manifest. The second is a
+    same-identity image from the primary manifest. The third is drawn
+    from the auxiliary manifest, with the second view as a fallback
+    when the auxiliary manifest has no image for that identity.
+    """
 
     def __init__(self, txt, txt_auxiliary, transforms=None, train=True, imside=128, outchannels=1):
 
@@ -264,7 +254,6 @@ class MyDataset2(data.Dataset):
 
             img_path3 = img_path2
 
-        # 加载并增强3个视图
         data1 = self._load_image(img_path)
         data1 = self.transforms(data1)
 

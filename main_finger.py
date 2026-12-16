@@ -42,6 +42,10 @@ parser.add_argument("--wn_weight_decay", type=float, default=1e-4)
 parser.add_argument("--wn_step_size", type=int, default=50)
 parser.add_argument("--wn_gamma", type=float, default=0.8)
 parser.add_argument("--wn_epochs", type=int, default=500)
+parser.add_argument(
+    "--metafuse-damage", action="store_true",
+    help="train MetaFuse on clean pairs and pairs with Gaussian noise in one modality",
+)
 
 parser.add_argument("--id_num", type=int, default=1389)
 parser.add_argument("--gpu_id", type=str, default='1')
@@ -53,6 +57,8 @@ parser.add_argument("--data-dir", type=Path, help="directory containing the trai
 if __name__ == "__main__":
     args = parser.parse_args()
     results_dir = Path('Results/finger')
+    if args.metafuse_damage:
+        results_dir /= 'metafuse_damage'
     model_save_dir = args.model_save_dir or (results_dir / 'Saved models')
     warnings.simplefilter('ignore', category=FutureWarning)
     set_seed(args.seed)
@@ -87,11 +93,11 @@ if __name__ == "__main__":
     arcface_criterion = ArcFaceLoss(num_classes=args.id_num, feat_dim=args.feat_dim,
                                    s=args.arcface_s, m=args.arcface_m).cuda()
     center_criterion = CenterLoss(num_classes=args.id_num, feat_dim=args.feat_dim, alpha=args.center_alpha).cuda()
-    uncertainty_weighting = UncertaintyWeighting(num_tasks=6).cuda()
+    client_loss_weightings = [UncertaintyWeighting(num_tasks=6).cuda() for _ in models]
     optimizers = [torch.optim.Adam([
         {'params': model.parameters(), 'lr': args.lr},
-        {'params': uncertainty_weighting.parameters(), 'lr': args.lr}
-    ]) for model in models]
+        {'params': weighting.parameters(), 'lr': args.lr}
+    ]) for model, weighting in zip(models, client_loss_weightings)]
 
     client_weights = [1 / 3] * 3
     loss_names = ('CE', 'SupCon (intra-modal)', 'FedProx', 'ArcFace', 'Center', 'CMRA (cross-modal)')
@@ -117,7 +123,7 @@ if __name__ == "__main__":
                         args=args,
                         arcface_criterion=arcface_criterion,
                         center_criterion=center_criterion,
-                        uncertainty_weighting=uncertainty_weighting
+                        uncertainty_weighting=client_loss_weightings[idx]
                     )
 
         model1s = [models[0], models[2], models[4]]
@@ -127,9 +133,10 @@ if __name__ == "__main__":
                                               client_weights)
 
         if (com + 1) % 10 == 0:
-            current_weights = uncertainty_weighting.get_current_weights()
-            status = ', '.join(f'{name}: {weight:.4f}' for name, weight in zip(loss_names, current_weights))
-            print(f'Com {com + 1} (1/σ²) - {status}')
+            for name, weighting in zip(names, client_loss_weightings):
+                current_weights = weighting.get_current_weights()
+                status = ', '.join(f'{loss}: {weight:.4f}' for loss, weight in zip(loss_names, current_weights))
+                print(f'Com {com + 1} | {name} (1/σ²) - {status}')
 
     model_save_dir.mkdir(parents=True, exist_ok=True)
     for idx, model in enumerate(models):

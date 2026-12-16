@@ -196,6 +196,34 @@ def _training_margin_logits(logits, labels, head):
     return result
 
 
+class _NoisyMetaFuseView(MyDataset):
+    """Load the primary training view with Gaussian noise before preprocessing."""
+
+    def __init__(self, manifest, noise_seed):
+        super().__init__(txt=manifest, train=True)
+        self.noise_seed = noise_seed
+
+    def __getitem__(self, index):
+        image = self._load_image(self.images_path[index])
+        pixels = np.asarray(image, dtype=np.float32) / 255.0
+        rng = np.random.default_rng(self.noise_seed + index * 7919)
+        pixels = np.clip(pixels + rng.normal(0, 0.20, pixels.shape), 0, 1)
+        noisy_image = Image.fromarray((pixels * 255).astype(np.uint8))
+        return [self.transforms(noisy_image)], int(self.images_label[index])
+
+
+@torch.no_grad()
+def _noisy_training_logits(model, manifest, batch_size, num_workers, noise_seed):
+    loader = DataLoader(_NoisyMetaFuseView(manifest, noise_seed), batch_size=batch_size,
+                        num_workers=num_workers, shuffle=False)
+    device = next(model.parameters()).device
+    outputs = []
+    for views, targets in loader:
+        logits = model(views[0].to(device), targets.to(device))
+        outputs.append((logits[0] if isinstance(logits, tuple) else logits).cpu().numpy())
+    return np.concatenate(outputs)
+
+
 #MetaFuse train
 def train_weight_network(model1, model2, weight_network, gallery_file1, gallery_file2, args, batch_size=512,
                          *, checkpoint_path='best_weight_network.pth'):
@@ -221,10 +249,16 @@ def train_weight_network(model1, model2, weight_network, gallery_file1, gallery_
     data_loader_train1 = DataLoader(dataset=trainset1, batch_size=batch_size, num_workers=getattr(args, "num_workers", 2), shuffle=False)
     data_loader_train2 = DataLoader(dataset=trainset2, batch_size=batch_size, num_workers=getattr(args, "num_workers", 2), shuffle=False)
 
-    output1, _, feat1, targets1 = extract_features_and_outputs(data_loader_train1, model1)
-    output2, _, feat2, targets2 = extract_features_and_outputs(data_loader_train2, model2)
+    output1, _, _, targets1 = extract_features_and_outputs(data_loader_train1, model1)
+    output2, _, _, targets2 = extract_features_and_outputs(data_loader_train2, model2)
 
     assert len(output1) == len(output2), "两个模型的输出数量不一致"
+    damage_training = getattr(args, "metafuse_damage", False)
+    if damage_training:
+        num_workers = getattr(args, "num_workers", 2)
+        seed = getattr(args, "seed", 42) + 10000
+        noisy1 = _noisy_training_logits(model1, gallery_file1, batch_size, num_workers, seed)
+        noisy2 = _noisy_training_logits(model2, gallery_file2, batch_size, num_workers, seed + 1)
 
     if not np.array_equal(targets1, targets2):
         idx1 = np.argsort(targets1)
@@ -233,8 +267,18 @@ def train_weight_network(model1, model2, weight_network, gallery_file1, gallery_
         output2 = output2[idx2]
         targets1 = targets1[idx1]
         targets2 = targets2[idx2]
+        if damage_training:
+            noisy1 = noisy1[idx1]
+            noisy2 = noisy2[idx2]
 
-
+    if damage_training:
+        if not np.array_equal(targets1, targets2):
+            raise ValueError("MetaFuse damage training requires matched identities across modalities")
+        output1 = np.concatenate((output1, noisy1, output1))
+        output2 = np.concatenate((output2, output2, noisy2))
+        targets1 = np.tile(targets1, 3)
+        print(f"MetaFuse trained with clean and single-modality Gaussian noise (σ=0.20), "
+              f"{len(targets1)} training pairs.")
 
     output1_tensor = torch.tensor(output1, dtype=torch.float32, device=device)
     output2_tensor = torch.tensor(output2, dtype=torch.float32, device=device)
@@ -409,8 +453,8 @@ def test_with_weight_network(model1, model2, weight_network, gallery_file1, gall
 
 
     device = next(model1.parameters()).device
-    trainset1 = MyDataset(txt=gallery_file1, transforms=None, train=True)
-    trainset2 = MyDataset(txt=gallery_file2, transforms=None, train=True)
+    trainset1 = MyDataset(txt=gallery_file1, transforms=None, train=False)
+    trainset2 = MyDataset(txt=gallery_file2, transforms=None, train=False)
     testset1 = MyDataset(txt=query_file1, transforms=None, train=False)
     testset2 = MyDataset(txt=query_file2, transforms=None, train=False)
 
