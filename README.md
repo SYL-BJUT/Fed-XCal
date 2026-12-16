@@ -37,10 +37,6 @@ python main_finger.py
 
 The generator takes the first three images per identity for training and the remaining images for testing, following the order in the paired raw lists. Ensure that the image paths in the lists resolve on your machine. To reuse an existing split, run `python main_finger.py --data-dir PATH` with paired `client_0_train.txt` through `client_5_train.txt` and the corresponding `_test.txt` files. The client order is FV-USM, ST, HKPU, SR, SV, SP. Finger results and MetaFuse checkpoints are saved under `Results/finger/`.
 
-Each client learns its own uncertainty-based loss weights during local training and carries them across communication rounds. Palm clients learn five weights. Finger clients learn six, including CMRA.
-
-MetaFuse trains on clean pairs by default. Add `--metafuse-damage` to either entry point to train each fusion network with three versions of every training pair. These are the clean pair, the pair with noise in the first modality, and the pair with noise in the second modality. Gaussian noise with a standard deviation of 0.20 on the [0, 1] pixel scale is applied before preprocessing. The evaluation inputs stay clean. Results are written to `Results/metafuse_damage/` for palm and `Results/finger/metafuse_damage/` for finger.
-
 After you prepare the training and testing texts, you can configure the framework via command-line arguments. 
 
 * `--batch_size`: The size of batch to be used for local training. (default: `512`)
